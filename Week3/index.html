@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Municipality employment statistics in Finland</title>
+  <style>
+    /* 1) Base typography */
+    body { font-family: Verdana, Arial, sans-serif; }
+
+    /* 2) Wrapper */
+    .center {
+      margin: auto;
+      padding: 60px;
+      width: 60%;
+    }
+
+    h1 { text-align: center; }
+
+    /* 3) Table look & feel */
+    table { 
+      border-collapse: collapse; 
+      width: 100%;              /* additional requirement */
+      table-layout: fixed;      /* additional requirement */
+      font-size: 16px; 
+      text-align: left; 
+    }
+
+    thead th {
+      background-color: #b7d0ff;
+      font-weight: bold;
+      padding: 12px 0 12px 6px;
+      border-bottom: 2px solid gray;
+    }
+
+    tbody td {
+      padding: 6px;
+      border-bottom: 1px solid gray;
+      overflow: hidden;         /* ensures fixed layout truncates gracefully */
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 4) Zebra striping for default rows */
+    tbody tr:nth-child(even) { background: #f2f2f2; }
+    tbody tr:nth-child(odd)  { background: #ffffff; }
+
+    /* 5) Conditional styling overrides */
+    tbody tr.high { background: #abffbd !important; }
+    tbody tr.low  { background: #ff9e9e !important; }
+
+    /* 6) Simple status styles */
+    .status { margin-top: 12px; font-size: 14px; }
+    .muted { color: #555; }
+    .error { color: #b00020; }
+
+    /* 7) Make columns readable on small screens */
+    @media (max-width: 720px) {
+      .center { width: 95%; padding: 20px; }
+      table { font-size: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="center">
+    <h1>Municipality employment statistics in Finland</h1>
+
+    <table id="municipality-table" aria-describedby="table-status">
+      <thead>
+        <tr>
+          <th>Municipality</th>
+          <th>Population</th>
+          <th>Employment amount</th>
+          <th>Employment-%</th>
+        </tr>
+      </thead>
+      <tbody>
+        <!-- Filled by JavaScript after fetching API data -->
+      </tbody>
+    </table>
+
+    <div id="table-status" class="status muted"></div>
+  </div>
+
+  <script>
+    /**
+     * HOW TO USE LOCALLY
+     * ------------------
+     * Place the two query bodies next to this HTML file as:
+     *   - population_query.json
+     *   - employment_query.json
+     *
+     * These files should match your assignment’s provided bodies.
+     * The script loads them, then POSTs them to the PXWeb endpoints.
+     */
+
+    const POP_API = "https://pxdata.stat.fi/PxWeb/api/v1/fi/StatFin/vaerak/statfin_vaerak_pxt_11ra.px";
+    const EMP_API = "https://pxdata.stat.fi/PxWeb/api/v1/fi/StatFin/tyokay/statfin_tyokay_pxt_115b.px";
+
+    const statusEl = document.getElementById('table-status');
+    const tbody = document.querySelector('#municipality-table tbody');
+
+    function setStatus(msg, isError = false) {
+      statusEl.textContent = msg;
+      statusEl.classList.toggle('error', isError);
+      statusEl.classList.toggle('muted', !isError);
+    }
+
+    async function fetchJson(url, options) {
+      const res = await fetch(url, options);
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+      }
+      return res.json();
+    }
+
+    function parsePXWeb(dataset) {
+      // Extract municipality labels in the order they appear in the dataset
+      // PXWeb returns dimensions with categories and an index defining the order.
+      const dims = dataset.dimension;
+
+      // Heuristic: find Alue dimension key (commonly 'Alue')
+      const areaKey = Object.keys(dims).find(k => k.toLowerCase().includes('alue'));
+      if (!areaKey) throw new Error('Alue dimension not found in response.');
+
+      const areaDim = dims[areaKey];
+      const labelsByCode = areaDim.category.label; // { code: "Municipality Name", ... }
+      const orderIndex = areaDim.category.index;   // { code: 0, code2: 1, ... }
+
+      // Build ordered array of { code, name }
+      const orderedCodes = Object.entries(orderIndex)
+        .sort((a, b) => a[1] - b[1])
+        .map(([code]) => code);
+
+      const orderedAreas = orderedCodes.map(code => ({ code, name: labelsByCode[code] || code }));
+
+      // Values array aligns with the cartesian product, but our queries pick a single time,
+      // so it should align 1-to-1 with ordered areas.
+      const values = dataset.value; // numbers or nulls
+
+      return { areas: orderedAreas, values };
+    }
+
+    function buildRow({ name, population, employment }) {
+      const tr = document.createElement('tr');
+
+      // Compute percent when possible
+      let percent = null;
+      if (typeof population === 'number' && population > 0 && typeof employment === 'number') {
+        percent = (employment / population) * 100;
+      }
+
+      // Conditional styling
+      if (percent !== null) {
+        if (percent > 45) tr.classList.add('high');
+        else if (percent < 25) tr.classList.add('low');
+      }
+
+      const tdName = document.createElement('td');
+      tdName.textContent = name;
+
+      const tdPop = document.createElement('td');
+      tdPop.textContent = (typeof population === 'number') ? population.toLocaleString('fi-FI') : '—';
+
+      const tdEmp = document.createElement('td');
+      tdEmp.textContent = (typeof employment === 'number') ? employment.toLocaleString('fi-FI') : '—';
+
+      const tdPct = document.createElement('td');
+      tdPct.textContent = (percent !== null) ? `${percent.toFixed(2)}%` : '—';
+
+      tr.appendChild(tdName);
+      tr.appendChild(tdPop);
+      tr.appendChild(tdEmp);
+      tr.appendChild(tdPct);
+      return tr;
+    }
+
+    async function loadTable() {
+      try {
+        setStatus('Loading queries…');
+        // Load query bodies from local files
+        const [popQuery, empQuery] = await Promise.all([
+          fetchJson('./population_query.json'),
+          fetchJson('./employment_query.json')
+        ]);
+
+        setStatus('Fetching data from Statistics Finland…');
+        const [popData, empData] = await Promise.all([
+          fetchJson(POP_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(popQuery) }),
+          fetchJson(EMP_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(empQuery) })
+        ]);
+
+        const popParsed = parsePXWeb(popData);
+        const empParsed = parsePXWeb(empData);
+
+        // Build lookup maps: code -> value and code -> name
+        const popMap = new Map();
+        popParsed.areas.forEach((area, i) => popMap.set(area.code, { name: area.name, population: numOrNull(popParsed.values[i]) }));
+
+        const empMap = new Map();
+        empParsed.areas.forEach((area, i) => empMap.set(area.code, { name: area.name, employment: numOrNull(empParsed.values[i]) }));
+
+        // Union of all municipality codes found in either dataset (safer)
+        const allCodes = new Set([...popMap.keys(), ...empMap.keys()]);
+        const rows = [];
+        for (const code of allCodes) {
+          const popItem = popMap.get(code);
+          const empItem = empMap.get(code);
+          const name = (popItem?.name) || (empItem?.name) || code;
+          const population = popItem?.population ?? null;
+          const employment = empItem?.employment ?? null;
+          rows.push({ name, population, employment });
+        }
+
+        // Sort alphabetically by municipality name for nicer UX
+        rows.sort((a, b) => a.name.localeCompare(b.name, 'fi'));
+
+        // Render
+        tbody.innerHTML = '';
+        const fragment = document.createDocumentFragment();
+        rows.forEach(r => fragment.appendChild(buildRow(r)));
+        tbody.appendChild(fragment);
+
+        setStatus(`Loaded ${rows.length} municipalities.`);
+      } catch (err) {
+        console.error(err);
+        setStatus(`Failed to load data: ${err.message}`, true);
+      }
+    }
+
+    function numOrNull(v) {
+      if (v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    }
+
+    document.addEventListener('DOMContentLoaded', loadTable);
+  </script>
+</body>
+</html>
